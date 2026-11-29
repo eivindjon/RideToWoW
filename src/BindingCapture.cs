@@ -16,7 +16,6 @@ namespace RideToWoW
 
         private void PickFromController()
         {
-            if (settings.Xbox) return;
             Silence();
             editRow = null;
             pickingButton = true;
@@ -37,7 +36,6 @@ namespace RideToWoW
 
         private void SelectTile(RideButton key)
         {
-            if (settings.Xbox) return;
             BindingRow row;
             if (Bindable.TryGetValue(key, out row)) BeginBinding(row);
             else if (key == RideButton.LB)
@@ -92,17 +90,15 @@ namespace RideToWoW
             var stillShared = newBinding.Length == 0 || newBinding == oldBinding ? null :
                 KeyboardOutput.Rows.FirstOrDefault(other => other != row &&
                     KeyBinding.Parse(next.KeyText(other, layer)).KeysInOrder.SequenceEqual(KeyBinding.Parse(newBinding).KeysInOrder));
-            settings = next;
             CloseBinding();
-            SetOutput(false);
             bindingFeedback = tiles[row.Button].FullName + (layer ? " with Drop" : "") + " → " + display + " · saved";
             if (stillShared != null) bindingFeedback += " · also bound to " + tiles[stillShared.Button].FullName;
-            RefreshBindingPanel();
+            ApplySettings(next);
         }
 
         private void RefreshBindingPanel()
         {
-            pick.Enabled = !settings.Xbox && !pickingButton;
+            pick.Enabled = !pickingButton;
             cancel.Enabled = EditingBinding;
             remove.Enabled = reset.Enabled = editRow != null;
             if (editRow != null)
@@ -110,7 +106,7 @@ namespace RideToWoW
                 string target = tiles[editRow.Button].FullName;
                 string layer = editLayer ? "with left Drop" : "base layer";
                 editorText.Text = target + "  /  " + layer + "  /  " + KeyBinding.Display(settings.KeyText(editRow, editLayer));
-                editorHint.Text = "Press your WoW key, key combo, mouse button 3–5, or scroll the wheel.";
+                editorHint.Text = "Press and release one keyboard key or shortcut, such as Shift+1.";
             }
             else if (pickingButton)
             {
@@ -119,9 +115,8 @@ namespace RideToWoW
             }
             else
             {
-                editorText.Text = settings.Xbox ? "Xbox button map" : bindingFeedback ?? "Edit a binding";
-                editorHint.Text = settings.Xbox ? "Select Keyboard and mouse to edit WoW key bindings."
-                    : "Click a button above or select Bind from Ride.";
+                editorText.Text = bindingFeedback ?? "Edit a binding";
+                editorHint.Text = "Click a control above or select Bind from Ride.";
             }
         }
 
@@ -129,8 +124,7 @@ namespace RideToWoW
         {
             if (!EditingBinding || !ContainsFocus) return false;
             int type = message.Msg;
-            if (type != 0x100 && type != 0x101 && type != 0x104 && type != 0x105 &&
-                type != 0x207 && type != 0x20A && type != 0x20B) return false;
+            if (type != 0x100 && type != 0x101 && type != 0x104 && type != 0x105) return false;
 
             if (pickingButton)
             {
@@ -140,16 +134,6 @@ namespace RideToWoW
                     return true;
                 }
                 return false;
-            }
-
-            if (type == 0x207 || type == 0x20A || type == 0x20B)
-            {
-                int highWord = (short)(message.WParam.ToInt64() >> 16);
-                Keys mouse = type == 0x207 ? Keys.MButton :
-                    type == 0x20A ? (highWord > 0 ? KeyBinding.WheelUp : KeyBinding.WheelDown) :
-                    highWord == 1 ? Keys.XButton1 : Keys.XButton2;
-                SaveBinding(KeyBinding.Capture(mouse, ModifierKeys));
-                return true;
             }
 
             long data = message.LParam.ToInt64();
@@ -176,7 +160,7 @@ namespace RideToWoW
         {
             if (!KeyBinding.Supported(key) || (pending != Keys.None && !KeyBinding.Modifier(pending))) return;
             pending = key;
-            binding = KeyBinding.Capture(key, modifiers);
+            binding = KeyBinding.Capture(key, KeyBinding.Modifier(key) ? Keys.None : modifiers);
         }
 
         internal string Release(Keys key)

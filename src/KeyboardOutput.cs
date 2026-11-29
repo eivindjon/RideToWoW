@@ -7,24 +7,12 @@ using System.Windows.Forms;
 
 namespace RideToWoW
 {
-    internal interface IOutput : IDisposable
-    {
-        void Apply(RideState state);
-        void Tick(double seconds);
-        void Release();
-    }
-
     internal sealed class KeyBinding
     {
-        internal const Keys WheelUp = (Keys)0x1001;
-        internal const Keys WheelDown = (Keys)0x1002;
-
         private static readonly Dictionary<string, Keys> Aliases = new Dictionary<string, Keys>(StringComparer.OrdinalIgnoreCase)
         {
             { "Space", Keys.Space }, { "Ctrl", Keys.LControlKey }, { "Shift", Keys.LShiftKey }, { "Alt", Keys.LMenu },
-            { "Esc", Keys.Escape }, { "Enter", Keys.Return }, { "Minus", Keys.OemMinus },
-            { "Mouse3", Keys.MButton }, { "Mouse4", Keys.XButton1 }, { "Mouse5", Keys.XButton2 },
-            { "WheelUp", WheelUp }, { "WheelDown", WheelDown }
+            { "Esc", Keys.Escape }, { "Enter", Keys.Return }, { "Minus", Keys.OemMinus }
         };
 
         internal readonly Keys[] KeysInOrder;
@@ -48,6 +36,7 @@ namespace RideToWoW
                 if (keys.Any(value => !Modifier(value))) throw Invalid(text);
                 keys.Add(key);
             }
+            if (keys.Count > 1 && Modifier(keys[keys.Count - 1])) throw Invalid(text);
             return new KeyBinding(keys.ToArray());
         }
 
@@ -59,8 +48,7 @@ namespace RideToWoW
 
         internal static bool Supported(Keys key)
         {
-            return key == Keys.MButton || key == Keys.XButton1 || key == Keys.XButton2 || key == WheelUp || key == WheelDown ||
-                ((int)key >= 8 && (int)key <= 254 && Enum.IsDefined(typeof(Keys), key));
+            return (int)key >= 8 && (int)key <= 254 && Enum.IsDefined(typeof(Keys), key);
         }
 
         internal static string Capture(Keys key, Keys modifiers)
@@ -83,11 +71,6 @@ namespace RideToWoW
                 case Keys.LShiftKey: return "Shift";
                 case Keys.LControlKey: return "Ctrl";
                 case Keys.LMenu: return "Alt";
-                case Keys.MButton: return "Mouse3";
-                case Keys.XButton1: return "Mouse4";
-                case Keys.XButton2: return "Mouse5";
-                case WheelUp: return "WheelUp";
-                case WheelDown: return "WheelDown";
                 default: return key.ToString();
             }
         }
@@ -97,8 +80,6 @@ namespace RideToWoW
             var keys = Parse(text).KeysInOrder;
             return keys.Length == 0 ? "—" : string.Join("+", keys.Select(key =>
             {
-                if (key == WheelUp) return "Wheel up";
-                if (key == WheelDown) return "Wheel down";
                 if (key == Keys.Space) return "Space";
                 if (key == Keys.Back) return "Backspace";
                 if (key >= Keys.NumPad0 && key <= Keys.NumPad9) return "Num " + (int)(key - Keys.NumPad0);
@@ -124,14 +105,16 @@ namespace RideToWoW
         { Button = button; Label = label; Normal = normal; Layer = layer; }
     }
 
-    internal sealed class KeyboardOutput : IOutput
+    internal sealed class KeyboardOutput
     {
         internal static readonly BindingRow[] Rows =
         {
             new BindingRow(RideButton.Up, "↑  Move forward", "W"),
             new BindingRow(RideButton.Down, "↓  Move backward", "S"),
-            new BindingRow(RideButton.Left, "←  Strafe left", "Q"),
-            new BindingRow(RideButton.Right, "→  Strafe right", "E"),
+            new BindingRow(RideButton.Left, "←  Turn left", "A"),
+            new BindingRow(RideButton.Right, "→  Turn right", "D"),
+            new BindingRow(RideButton.LeftPaddle, "Left paddle  Turn left", "A"),
+            new BindingRow(RideButton.RightPaddle, "Right paddle  Turn right", "D"),
             new BindingRow(RideButton.A, "A  Jump", "Space", "9"),
             new BindingRow(RideButton.B, "B  Action bar", "3", "8"),
             new BindingRow(RideButton.Y, "Y  Action bar", "2", "7"),
@@ -146,131 +129,67 @@ namespace RideToWoW
         };
 
         private readonly WindowsInput windows;
-        private readonly Settings settings;
-        private readonly Dictionary<RideButton, KeyBinding> held = new Dictionary<RideButton, KeyBinding>();
-        private readonly HashSet<Keys> down = new HashSet<Keys>();
-        private double x, y, remainderX, remainderY;
-        private bool rightMouse;
-        private int turnDirection;
+        private static readonly Dictionary<RideButton, BindingRow> ByButton = Rows.ToDictionary(row => row.Button);
+        private readonly List<Keys> down = new List<Keys>();
+        private RideButton previous;
+        internal RideButton ActiveButton { get; private set; }
+        internal Settings Settings { private get; set; }
 
         internal KeyboardOutput(Settings settings, WindowsInput windows)
         {
-            this.settings = settings;
+            Settings = settings;
             this.windows = windows;
         }
 
-        public void Apply(RideState state)
+        internal void Apply(RideButton buttons)
         {
-            var buttons = state.Buttons;
-            if (state.Has(RideButton.Up) && state.Has(RideButton.Down)) buttons &= ~(RideButton.Up | RideButton.Down);
-            if (state.Has(RideButton.Left) && state.Has(RideButton.Right)) buttons &= ~(RideButton.Left | RideButton.Right);
-            bool layer = state.Has(RideButton.LB);
-            List<Keys> scrolls = null;
-            foreach (var row in Rows)
-            {
-                if ((buttons & row.Button) == 0) held.Remove(row.Button);
-                else if (!held.ContainsKey(row.Button))
-                {
-                    var binding = settings.Binding(row, layer);
-                    held.Add(row.Button, binding);
-                    var scroll = binding.KeysInOrder.LastOrDefault();
-                    if (scroll == KeyBinding.WheelUp || scroll == KeyBinding.WheelDown)
-                    {
-                        if (scrolls == null) scrolls = new List<Keys>();
-                        scrolls.Add(scroll);
-                    }
-                }
-            }
-            double camera = PaddleStrength(state.RightPaddle) - PaddleStrength(state.LeftPaddle);
-            var desired = new HashSet<Keys>(held.Values.SelectMany(binding => binding.KeysInOrder)
-                .Where(key => key != KeyBinding.WheelUp && key != KeyBinding.WheelDown));
-            if (settings.KeyboardTurn && !layer)
-            {
-                // Hysteresis keeps light pressure around the threshold from flickering the key.
-                double threshold = Math.Sign(camera) == turnDirection ? 0.08 : 0.15;
-                turnDirection = Math.Abs(camera) >= threshold ? Math.Sign(camera) : 0;
-                if (turnDirection != 0) desired.Add(turnDirection < 0 ? Keys.A : Keys.D);
-            }
-            else turnDirection = 0;
-            SetKeys(desired);
-            if (scrolls != null)
-                foreach (var scroll in scrolls) windows.Key(scroll, true);
-            x = layer || settings.KeyboardTurn ? 0 : camera;
-            y = layer ? camera * (settings.InvertPitch ? -1 : 1) : 0;
-            if (x == 0 && y == 0) EndLook();
-        }
+            var pressed = buttons & ~previous & ~RideButton.LB;
+            previous = buttons;
+            if (ActiveButton != 0 && (buttons & ActiveButton) == 0) ReleaseKeys();
+            BindingRow row;
+            // Drop only selects a layer. If multiple action buttons rise together, the gesture is ambiguous.
+            if (!ByButton.TryGetValue(pressed, out row)) return;
+            var binding = Settings.Binding(row, (buttons & RideButton.LB) != 0);
+            if (binding.KeysInOrder.Length == 0) return;
 
-        internal static double PaddleStrength(int value)
-        {
-            double pressure = Math.Max(0, Math.Min(1, (Math.Abs(value) - 8) / 92.0));
-            return Math.Pow(pressure, 1.45);
-        }
-
-        public void Tick(double seconds)
-        {
-            if (x == 0 && y == 0) return;
-            if (!rightMouse && !windows.RightMouseDown)
-            {
-                windows.MouseButton(true);
-                rightMouse = true;
-            }
-            double speed = settings.CameraSpeed;
-            remainderX += x * speed * seconds;
-            remainderY += y * speed * 0.75 * seconds;
-            int dx = (int)remainderX, dy = (int)remainderY;
-            if (dx == 0 && dy == 0) return;
-            windows.Move(dx, dy);
-            remainderX -= dx;
-            remainderY -= dy;
-        }
-
-        private void SetKeys(HashSet<Keys> desired)
-        {
-            foreach (Keys key in down.Except(desired).OrderBy(KeyBinding.Modifier).ToArray())
-            {
-                windows.Key(key, false);
-                down.Remove(key);
-            }
-            foreach (Keys key in desired.Except(down).OrderByDescending(KeyBinding.Modifier).ToArray())
+            // A new press replaces the current shortcut. Older held buttons never resume on release.
+            ReleaseKeys();
+            ActiveButton = pressed;
+            foreach (var key in binding.KeysInOrder)
             {
                 windows.Key(key, true);
                 down.Add(key);
             }
         }
 
-        private void EndLook()
+        private void ReleaseKeys()
         {
-            if (rightMouse) windows.MouseButton(false);
-            rightMouse = false;
-            remainderX = remainderY = 0;
+            for (int i = down.Count - 1; i >= 0; i--)
+            {
+                windows.Key(down[i], false);
+                down.RemoveAt(i);
+            }
+            ActiveButton = 0;
         }
 
-        public void Release()
+        internal void Release()
         {
-            x = y = 0;
-            turnDirection = 0;
-            EndLook();
-            held.Clear();
-            SetKeys(new HashSet<Keys>());
+            previous = 0;
+            ReleaseKeys();
         }
-
-        public void Dispose() { Release(); }
     }
 
     internal class WindowsInput
     {
         [StructLayout(LayoutKind.Sequential)]
-        private struct MouseData { public int X, Y; public uint Data, Flags, Time; public IntPtr Extra; }
-        [StructLayout(LayoutKind.Sequential)]
         private struct KeyData { public ushort Key, Scan; public uint Flags, Time; public IntPtr Extra; }
-        [StructLayout(LayoutKind.Explicit)]
-        private struct InputData
+        // Win32 INPUT is 40 bytes on x64, including its native union and padding.
+        [StructLayout(LayoutKind.Explicit, Size = 40)]
+        private struct NativeInput
         {
-            [FieldOffset(0)] public MouseData Mouse;
-            [FieldOffset(0)] public KeyData Key;
+            [FieldOffset(0)] public uint Type;
+            [FieldOffset(8)] public KeyData Key;
         }
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NativeInput { public uint Type; public InputData Data; }
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint count, ref NativeInput input, int size);
@@ -278,38 +197,18 @@ namespace RideToWoW
         private static extern uint MapVirtualKey(uint code, uint mapType);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetKeyNameText(int lParam, StringBuilder name, int size);
-        [DllImport("user32.dll")]
-        private static extern short GetAsyncKeyState(int key);
-
-        internal virtual bool RightMouseDown { get { return GetAsyncKeyState(2) < 0; } }
-
         internal virtual void Key(Keys key, bool pressed)
         {
-            if (key == KeyBinding.WheelUp || key == KeyBinding.WheelDown)
-            {
-                if (pressed) Mouse(0, 0, 0x0800, key == KeyBinding.WheelUp ? 120 : -120);
-                return;
-            }
-            if (key == Keys.MButton)
-            {
-                Mouse(0, 0, pressed ? 0x0020u : 0x0040u);
-                return;
-            }
-            if (key == Keys.XButton1 || key == Keys.XButton2)
-            {
-                Mouse(0, 0, pressed ? 0x0080u : 0x0100u, key == Keys.XButton1 ? 1 : 2);
-                return;
-            }
+            if (!KeyBinding.Supported(key)) throw new ArgumentOutOfRangeException("key");
             uint scan = MapVirtualKey((uint)key, 4);
             var data = new KeyData { Scan = (ushort)(scan & 255), Flags = 8 };
             if (scan == 0) { data.Key = (ushort)key; data.Flags = 0; }
             if ((scan >> 8) == 0xE0) data.Flags |= 1;
             if (!pressed) data.Flags |= 2;
-            Send(new NativeInput { Type = 1, Data = new InputData { Key = data } });
+            var input = new NativeInput { Type = 1, Key = data };
+            if (SendInput(1, ref input, Marshal.SizeOf(typeof(NativeInput))) != 1)
+                throw new InvalidOperationException("Windows rejected the input. Run WoW without administrator privileges.");
         }
-
-        internal virtual void MouseButton(bool pressed) { Mouse(0, 0, pressed ? 0x0008u : 0x0010u); }
-        internal virtual void Move(int x, int y) { Mouse(x, y, 0x2001); }
 
         internal static string LocalKeyName(Keys key)
         {
@@ -319,15 +218,5 @@ namespace RideToWoW
             return GetKeyNameText(parameter, text, text.Capacity) > 0 ? text.ToString() : key.ToString();
         }
 
-        private static void Mouse(int x, int y, uint flags, int data = 0)
-        {
-            Send(new NativeInput { Data = new InputData { Mouse = new MouseData { X = x, Y = y, Flags = flags, Data = unchecked((uint)data) } } });
-        }
-
-        private static void Send(NativeInput input)
-        {
-            if (SendInput(1, ref input, Marshal.SizeOf(typeof(NativeInput))) != 1)
-                throw new InvalidOperationException("Windows rejected the input. Run WoW without administrator privileges.");
-        }
     }
 }

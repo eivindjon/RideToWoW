@@ -20,13 +20,12 @@ namespace RideToWoW
         private readonly Label connection = new Label();
         private readonly Label playing = new Label();
         private readonly Button pause = new Button();
-        private readonly ComboBox mode = new ComboBox();
         private Settings settings;
         private HashSet<string> gameNames;
-        private IOutput output;
+        private readonly KeyboardOutput output;
         private RideState last;
-        private bool linked, paused, active, waitForNeutral, changingMode, closing;
-        private long previousTick;
+        private RideButton controllerButtons;
+        private bool linked, paused, active, waitForNeutral, closing;
         private IntPtr foreground;
         private bool gameInFront;
         private string foregroundName = "";
@@ -38,7 +37,7 @@ namespace RideToWoW
         internal MainWindow()
         {
             settings = Settings.Load();
-            gameNames = settings.ProcessNames();
+            output = new KeyboardOutput(settings, new WindowsInput());
             Text = "Ride to WoW";
             Font = new Font("Segoe UI", 10);
             BackColor = paper;
@@ -48,7 +47,7 @@ namespace RideToWoW
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
             Build();
-            SetOutput(settings.Xbox);
+            ApplySettings(settings);
             timer.Tick += (sender, args) => Poll();
             Deactivate += (sender, args) => CloseBinding();
             Shown += (sender, args) =>
@@ -71,6 +70,7 @@ namespace RideToWoW
                 {
                     Silence();
                     last = new RideState();
+                    controllerButtons = 0;
                     recentBindings = null;
                     foreach (var tile in tiles.Values) tile.FlashUntil = 0;
                     RenderBoard();
@@ -88,41 +88,13 @@ namespace RideToWoW
             catch (InvalidOperationException) { }
         }
 
-        private bool SetOutput(bool xbox)
+        private void ApplySettings(Settings updated)
         {
-            IOutput next = null;
-            try
-            {
-                next = xbox ? (IOutput)new XboxOutput(settings) : new KeyboardOutput(settings, new WindowsInput());
-                Silence();
-                if (output != null) output.Dispose();
-                output = next;
-                settings.Xbox = xbox;
-                failure = null;
-                notice = null;
-            }
-            catch (Exception error)
-            {
-                if (next != null) next.Dispose();
-                if (output == null)
-                {
-                    output = new KeyboardOutput(settings, new WindowsInput());
-                    settings.Xbox = false;
-                }
-                notice = error.Message;
-                UpdateMode();
-                if (Visible) MessageBox.Show(this, error.Message, "Xbox mode", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return false;
-            }
-            UpdateMode();
-            return true;
-        }
-
-        private void UpdateMode()
-        {
-            changingMode = true;
-            mode.SelectedIndex = settings.Xbox ? 1 : 0;
-            changingMode = false;
+            Silence();
+            settings = updated;
+            output.Settings = settings;
+            gameNames = settings.ProcessNames();
+            foreground = IntPtr.Zero;
             ResetBoardBindings();
             RefreshBindingPanel();
             RenderBoard();
@@ -134,43 +106,14 @@ namespace RideToWoW
             Silence();
             using (var editor = new SettingsWindow(settings))
             {
-                if (editor.ShowDialog(this) != DialogResult.OK) return;
-                bool xbox = settings.Xbox;
-                settings = editor.Result;
-                gameNames = settings.ProcessNames();
-                foreground = IntPtr.Zero;
-                if (xbox)
-                {
-                    ((XboxOutput)output).UpdateSettings(settings);
-                    UpdateMode();
-                }
-                else SetOutput(false);
-            }
-        }
-
-        private void SaveOptions()
-        {
-            try { settings.Save(); }
-            catch (Exception error)
-            {
-                MessageBox.Show(this, error.Message, "Could not save settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (editor.ShowDialog(this) == DialogResult.OK) ApplySettings(editor.Result);
             }
         }
 
         private void Poll()
         {
-            long now = clock.ElapsedTicks;
-            double seconds = Math.Min(0.05, (now - previousTick) / (double)Stopwatch.Frequency);
-            previousTick = now;
-            if (clock.ElapsedMilliseconds >= nextFlashExpiry) RenderBoard();
             CheckActive(false);
-            if (active && !waitForNeutral)
-                try
-                {
-                    if (settings.Xbox) output.Apply(last);
-                    output.Tick(seconds);
-                }
-                catch (Exception error) { StopOutput(error); }
+            if (clock.ElapsedMilliseconds >= nextFlashExpiry) RenderBoard();
         }
 
         private void CheckActive(bool inputChanged)
@@ -195,12 +138,12 @@ namespace RideToWoW
             bool enabled = linked && !paused && !EditingBinding && gameInFront && failure == null;
             if (enabled != active)
             {
-                if (enabled) { active = true; waitForNeutral = !last.Neutral; }
-                else Silence();
+                if (enabled) { active = true; waitForNeutral = controllerButtons != 0; }
+                else { Silence(); RenderBoard(); }
             }
-            if (active && waitForNeutral && last.Neutral) waitForNeutral = false;
+            if (active && waitForNeutral && controllerButtons == 0) waitForNeutral = false;
             if (active && inputChanged && !waitForNeutral)
-                try { output.Apply(last); } catch (Exception error) { StopOutput(error); }
+                try { output.Apply(controllerButtons); } catch (Exception error) { StopOutput(error); }
             string display = failure ?? (paused ? "Paused" :
                 !linked ? notice ?? "Waiting for the Ride controllers" :
                 EditingBinding ? "Editing a binding · game input paused" :
@@ -222,7 +165,7 @@ namespace RideToWoW
 
         private void Silence()
         {
-            try { if (output != null) output.Release(); }
+            try { output.Release(); }
             catch (Exception error) { failure = error.Message; }
             active = false;
         }
@@ -234,8 +177,6 @@ namespace RideToWoW
             timer.Stop();
             done.Cancel();
             Silence();
-            if (output != null)
-                try { output.Dispose(); } catch (InvalidOperationException) { }
             base.OnFormClosing(e);
         }
     }

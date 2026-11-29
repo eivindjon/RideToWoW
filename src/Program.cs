@@ -6,8 +6,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Ride to WoW")]
 [assembly: AssemblyDescription("Zwift Ride controller mapper for World of Warcraft: Forever")]
 [assembly: AssemblyProduct("Ride to WoW")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace RideToWoW
 {

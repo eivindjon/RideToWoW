@@ -8,7 +8,8 @@ namespace RideToWoW
         Left = 1, Up = 2, Right = 4, Down = 8,
         A = 0x10, B = 0x20, Y = 0x40, Z = 0x100,
         LS1 = 0x200, LS2 = 0x400, LB = 0x800, PowerLeft = 0x1000,
-        RS1 = 0x2000, RS2 = 0x4000, RB = 0x10000, PowerRight = 0x20000
+        RS1 = 0x2000, RS2 = 0x4000, RB = 0x10000, PowerRight = 0x20000,
+        LeftPaddle = 0x40000, RightPaddle = 0x80000
     }
 
     internal struct RideState
@@ -17,8 +18,17 @@ namespace RideToWoW
         internal int LeftPaddle;
         internal int RightPaddle;
 
-        internal bool Has(RideButton button) { return (Buttons & button) != 0; }
-        internal bool Neutral { get { return Buttons == 0 && Math.Abs(LeftPaddle) < 8 && Math.Abs(RightPaddle) < 8; } }
+        internal RideButton DigitalButtons(RideButton previous)
+        {
+            const int pressThreshold = 35;
+            const int releaseThreshold = 22;
+            var result = Buttons;
+            if (Math.Abs(LeftPaddle) >= ((previous & RideButton.LeftPaddle) != 0 ? releaseThreshold : pressThreshold))
+                result |= RideButton.LeftPaddle;
+            if (Math.Abs(RightPaddle) >= ((previous & RideButton.RightPaddle) != 0 ? releaseThreshold : pressThreshold))
+                result |= RideButton.RightPaddle;
+            return result;
+        }
     }
 
     internal static class RideProtocol

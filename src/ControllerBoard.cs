@@ -33,11 +33,11 @@ namespace RideToWoW
         private sealed class InputTile
         {
             internal Button Control;
-            internal string Name, FullName, Xbox, Normal, Shifted, HeldBinding;
+            internal string Name, FullName, Normal, Shifted, HeldBinding;
             internal long FlashUntil;
         }
 
-        private bool DisplayLayer { get { return layerMode.SelectedIndex == 1 || last.Has(RideButton.LB); } }
+        private bool DisplayLayer { get { return layerMode.SelectedIndex == 1 || (controllerButtons & RideButton.LB) != 0; } }
 
         private void Build()
         {
@@ -71,17 +71,6 @@ namespace RideToWoW
 
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0),
                 WrapContents = false, Padding = new Padding(0, 5, 0, 0) };
-            mode.DropDownStyle = ComboBoxStyle.DropDownList;
-            mode.Width = 169;
-            mode.Margin = new Padding(0, 3, 8, 0);
-            mode.Items.AddRange(new object[] { "Keyboard and mouse", "Xbox (ViGEmBus)" });
-            mode.SelectedIndexChanged += (sender, args) =>
-            {
-                if (changingMode) return;
-                CloseBinding();
-                if (SetOutput(mode.SelectedIndex == 1)) SaveOptions();
-            };
-            actions.Controls.Add(mode);
             ConfigureButton(pause, "Pause", 74);
             pause.Click += (sender, args) =>
             {
@@ -147,25 +136,27 @@ namespace RideToWoW
             }
             if (left)
             {
-                Tile(face, RideButton.Up, "↑", "Up arrow", "Stick ↑", 1, 0);
-                Tile(face, RideButton.Left, "←", "Left arrow", "Stick ←", 0, 1);
-                Tile(face, RideButton.Right, "→", "Right arrow", "Stick →", 2, 1);
-                Tile(face, RideButton.Down, "↓", "Down arrow", "Stick ↓", 1, 2);
-                Tile(face, RideButton.LB, "Drop", "Left Drop", "D-pad", 3, 1);
-                Tile(face, RideButton.LS1, "LS1", "LS1", "LT", 0, 3);
-                Tile(face, RideButton.LS2, "LS2", "LS2", "LB", 1, 3);
-                Tile(face, RideButton.PowerLeft, "Power", "Left power", "", 3, 3);
+                Tile(face, RideButton.Up, "↑", "Up arrow", 1, 0);
+                Tile(face, RideButton.Left, "←", "Left arrow", 0, 1);
+                Tile(face, RideButton.Right, "→", "Right arrow", 2, 1);
+                Tile(face, RideButton.Down, "↓", "Down arrow", 1, 2);
+                Tile(face, RideButton.LB, "Drop", "Left Drop", 3, 1);
+                Tile(face, RideButton.LS1, "LS1", "LS1", 0, 3);
+                Tile(face, RideButton.LS2, "LS2", "LS2", 1, 3);
+                Tile(face, RideButton.LeftPaddle, "Paddle", "Left paddle", 2, 3);
+                Tile(face, RideButton.PowerLeft, "Power", "Left power", 3, 3);
             }
             else
             {
-                Tile(face, RideButton.Y, "Y", "Y", "Y", 1, 0);
-                Tile(face, RideButton.Z, "Z", "Z", "X", 0, 1);
-                Tile(face, RideButton.A, "A", "A", "B", 2, 1);
-                Tile(face, RideButton.B, "B", "B", "A", 1, 2);
-                Tile(face, RideButton.RB, "Drop", "Right Drop", "Menu", 3, 1);
-                Tile(face, RideButton.RS1, "RS1", "RS1", "RT", 0, 3);
-                Tile(face, RideButton.RS2, "RS2", "RS2", "RB", 1, 3);
-                Tile(face, RideButton.PowerRight, "Power", "Right power", "", 3, 3);
+                Tile(face, RideButton.Y, "Y", "Y", 1, 0);
+                Tile(face, RideButton.Z, "Z", "Z", 0, 1);
+                Tile(face, RideButton.A, "A", "A", 2, 1);
+                Tile(face, RideButton.B, "B", "B", 1, 2);
+                Tile(face, RideButton.RB, "Drop", "Right Drop", 3, 1);
+                Tile(face, RideButton.RS1, "RS1", "RS1", 0, 3);
+                Tile(face, RideButton.RS2, "RS2", "RS2", 1, 3);
+                Tile(face, RideButton.RightPaddle, "Paddle", "Right paddle", 2, 3);
+                Tile(face, RideButton.PowerRight, "Power", "Right power", 3, 3);
             }
             body.Controls.Add(face, 0, 1);
             var meter = left ? leftMeter : rightMeter;
@@ -176,13 +167,13 @@ namespace RideToWoW
             return card;
         }
 
-        private void Tile(TableLayoutPanel parent, RideButton key, string name, string fullName, string xbox, int column, int row)
+        private void Tile(TableLayoutPanel parent, RideButton key, string name, string fullName, int column, int row)
         {
             var indicator = new Button { Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
                 Margin = new Padding(2), Cursor = Cursors.Hand, AutoEllipsis = true };
             indicator.FlatAppearance.BorderColor = TileBorder;
             indicator.Click += (sender, args) => SelectTile(key);
-            tiles.Add(key, new InputTile { Control = indicator, Name = name, FullName = fullName, Xbox = xbox });
+            tiles.Add(key, new InputTile { Control = indicator, Name = name, FullName = fullName });
             parent.Controls.Add(indicator, column, row);
         }
 
@@ -232,7 +223,9 @@ namespace RideToWoW
         {
             bool changed = value.Buttons != last.Buttons || value.LeftPaddle != last.LeftPaddle ||
                 value.RightPaddle != last.RightPaddle;
-            var pressed = value.Buttons & ~last.Buttons;
+            var buttons = value.DigitalButtons(controllerButtons);
+            var pressed = buttons & ~controllerButtons;
+            controllerButtons = buttons;
             last = value;
             if (pressed != 0)
             {
@@ -241,14 +234,14 @@ namespace RideToWoW
                 {
                     if ((pressed & pair.Key) == 0) continue;
                     pair.Value.FlashUntil = clock.ElapsedMilliseconds + 420;
-                    pair.Value.HeldBinding = BindingDisplay(pair.Key, value.Has(RideButton.LB));
+                    pair.Value.HeldBinding = BindingDisplay(pair.Key, (buttons & RideButton.LB) != 0);
                     bindings.Add(pair.Value.FullName + " → " + pair.Value.HeldBinding);
                 }
                 recentBindings = string.Join("   ·   ", bindings);
                 SelectFromPress(pressed);
             }
-            if (changed) RenderBoard();
             CheckActive(true);
+            if (changed) RenderBoard();
         }
 
         private void ResetBoardBindings()
@@ -271,7 +264,7 @@ namespace RideToWoW
             {
                 var key = pair.Key;
                 var tile = pair.Value;
-                bool down = last.Has(key);
+                bool down = (controllerButtons & key) != 0;
                 bool flash = tile.FlashUntil > time;
                 bool selected = editRow != null && editRow.Button == key;
                 if (flash) nextFlashExpiry = Math.Min(nextFlashExpiry, tile.FlashUntil);
@@ -287,24 +280,22 @@ namespace RideToWoW
                 tile.Control.ForeColor = down ? Color.White : ink;
                 tile.Control.FlatAppearance.BorderColor = selected ? Selection : down || flash ? InputAccent : TileBorder;
                 if (down)
-                    activeNames.Add(tile.FullName + " → " + (settings.Xbox ? BindingDisplay(key, last.Has(RideButton.LB)) : tile.HeldBinding));
+                    activeNames.Add(tile.FullName + " → " + tile.HeldBinding);
             }
             string status = activeNames.Count > 0 ? "Held   " + string.Join("   ·   ", activeNames) :
                 recentBindings != null ? "Last input   " + recentBindings : "Press a Ride button to test it.";
+            if (active && output.ActiveButton != 0)
+            {
+                var sent = tiles[output.ActiveButton];
+                status = "Sending   " + sent.FullName + " → " + sent.HeldBinding;
+            }
             if (recentInput.Text != status) recentInput.Text = status;
-            leftMeter.ShowValue(last.LeftPaddle, renderedLayer);
-            rightMeter.ShowValue(last.RightPaddle, renderedLayer);
+            leftMeter.ShowValue(last.LeftPaddle);
+            rightMeter.ShowValue(last.RightPaddle);
         }
 
         private string BindingDisplay(RideButton key, bool layer)
         {
-            if (settings.Xbox)
-            {
-                if (layer && (key == RideButton.Up || key == RideButton.Right || key == RideButton.Down || key == RideButton.Left))
-                    return "D-pad " + tiles[key].Name;
-                if (layer && key == RideButton.Y) return "View";
-                return tiles[key].Xbox.Length == 0 ? "—" : tiles[key].Xbox;
-            }
             if (key == RideButton.LB) return "Layer";
             var tile = tiles[key];
             return layer ? tile.Shifted : tile.Normal;
@@ -313,7 +304,6 @@ namespace RideToWoW
         private sealed class PaddleMeter : Control
         {
             private int value;
-            private bool layer;
 
             internal PaddleMeter()
             {
@@ -321,18 +311,17 @@ namespace RideToWoW
                 AccessibleName = "Orange paddle";
             }
 
-            internal void ShowValue(int next, bool shifted)
+            internal void ShowValue(int next)
             {
-                if (value == next && layer == shifted) return;
+                if (value == next) return;
                 value = next;
-                layer = shifted;
                 AccessibleDescription = value + " %";
                 Invalidate();
             }
 
             protected override void OnPaint(PaintEventArgs e)
             {
-                string label = (layer ? "Camera pitch" : "Orange paddle") + "   " + value + " %";
+                string label = "Paddle pressure   " + value + " %";
                 TextRenderer.DrawText(e.Graphics, label, Font, new Point(0, 1), ForeColor);
                 var track = new Rectangle(1, 26, Math.Max(0, Width - 2), 7);
                 int center = track.Left + track.Width / 2;
